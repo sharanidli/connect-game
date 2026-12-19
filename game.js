@@ -5,6 +5,7 @@
  * of play is logged as an anonymous event to a Google Sheet (see SETUP_TRACKING.md). */
 (() => {
   'use strict';
+  if (window.__connectHop) return;   // carry.js is fetching saved streaks from the old address
 
   const CONFIG = {
     // Google Apps Script web-app URL that appends events to the tracking sheet.
@@ -96,10 +97,34 @@
       clearTimeout(timer);
     }
   }
+  // Since 2026-12-20 the site itself carries the day keys (keys.json, written around midnight India
+  // time by a GitHub job, .github/keys.py), so a rush of players never waits on the web app.
+  // Archive links and days not in keys.json yet still ask the web app.
+  async function siteKey(date) {
+    if (ARCHIVE || PREVIEW) return null;
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 6000);
+    try {
+      const r = await fetch(`keys.json?d=${date}`, { signal: ctl.signal, cache: 'no-cache' });
+      if (!r.ok) return null;
+      const j = await r.json();
+      if (j.dist) store.set('connect_dist', j.dist);
+      const cache = store.get('connect_keys', {}) || {};
+      Object.assign(cache, j.keys || {});
+      store.set('connect_keys', Object.fromEntries(Object.keys(cache).sort().slice(-90).map((d) => [d, cache[d]])));
+      return j.keys && j.keys[date] ? b64bytes(j.keys[date]) : null;
+    } catch (e) {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   async function dayKey(date) {
     if (PREVIEW && params.get('k')) return b64bytes(params.get('k'));
     const cache = store.get('connect_keys', {}) || {};
     if (cache[date]) return b64bytes(cache[date]);
+    const k = await siteKey(date);
+    if (k) return k;
     if (!CONFIG.LOG_URL) return null;
     const j = await fetchKeys();
     return j.keys && j.keys[date] ? b64bytes(j.keys[date]) : null;
@@ -213,7 +238,7 @@
     : /SamsungBrowser/.test(ua) ? 'Samsung' : /Firefox|FxiOS/.test(ua) ? 'Firefox' : /Chrome|CriOS/.test(ua) ? 'Chrome'
     : /Safari/.test(ua) ? 'Safari' : 'other';
   let refHost = '';
-  try { refHost = document.referrer ? new URL(document.referrer).hostname : ''; } catch (e) { /* ignore */ }
+  try { refHost = sessionStorage.getItem('connect_ref') || (document.referrer ? new URL(document.referrer).hostname : ''); } catch (e) { /* ignore */ }
   let tz = '';
   try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { /* ignore */ }
 
@@ -544,6 +569,7 @@
       el('button', { class: 'btn primary', text: 'Share your result', onclick: share }),
       el('div', { class: 'share-note', id: 'share-note' }),
       review,
+      el('p', { class: 'center' }, el('button', { class: 'link small', text: 'Spotted a mistake? Tell us', onclick: () => openFeedback('results') })),
       countdown,
       PAST ? el('p', { class: 'center' }, el('a', { class: 'btn ghost', href: archiveUrl(), text: 'Back to the archive' })) : null,
       PAST ? el('p', { class: 'muted small center', text: 'Archive plays are kept apart from your daily stats and streak.' })
@@ -650,6 +676,29 @@
     log('stats', { days_played: s.played, streak: s.streak });
   });
   $('#stats-close').addEventListener('click', () => statsDlg.close());
+
+  // Report a problem: the message goes to the "Feedback" tab of the sheet (and the 8 pm email).
+  const fbDlg = $('#feedback');
+  function openFeedback(where) {
+    const opts = SETS.map((s, i) => `Puzzle ${i + 1}`).concat(['Something else']);
+    $('#fb-about').replaceChildren(...opts.map((t) => el('option', { value: t, text: t })));
+    if (SETS.length && !state.done && state.setIdx < SETS.length) $('#fb-about').value = `Puzzle ${state.setIdx + 1}`;
+    $('#fb-text').value = '';
+    $('#fb-note').textContent = '';
+    $('#fb-send').disabled = false;
+    fbDlg.showModal();
+    log('feedback_open', { where });
+  }
+  $('#feedback-btn').addEventListener('click', () => openFeedback('footer'));
+  $('#fb-cancel').addEventListener('click', () => fbDlg.close());
+  $('#fb-send').addEventListener('click', () => {
+    const text = $('#fb-text').value.trim();
+    if (!text) { $('#fb-note').textContent = 'Type a few words first.'; return; }
+    log('feedback', { about: $('#fb-about').value, message: text.slice(0, 600) });
+    $('#fb-send').disabled = true;
+    $('#fb-note').textContent = 'Thank you! We read every message.';
+    setTimeout(() => fbDlg.close(), 1600);
+  });
 
   document.addEventListener('visibilitychange', () => {
     log(document.visibilityState === 'hidden' ? 'hidden' : 'visible', { stage: !DAY ? 'none' : state.done ? 'results' : state.started ? 'playing' : 'landing' });
