@@ -366,11 +366,14 @@
   }
 
   // An opened clue card. Earlier clues are compact; wrong guesses show under the clue they were made on.
+  // Clue text with **...** shown in bold (the kind of thing the answer is); never as HTML.
+  const rich = (s) => String(s).split(/\*\*(.+?)\*\*/).map((part, k) => (k % 2 ? el('strong', { text: part }) : part)).filter((x) => x !== '');
+
   function clueCard(text, i, cls, guesses) {
     const misses = guesses.filter((g) => g.clue === i + 1 && !g.right);
     return el('div', { class: `clue ${cls}` }, [
       el('div', { class: 'label', text: `Clue ${i + 1}` }),
-      el('div', { text }),
+      el('div', {}, rich(text)),
       ...misses.map((g) => (g.near
         ? el('div', { class: 'miss near', text: `\u2248 ${g.text} \u00b7 close` })
         : el('div', { class: 'miss', text: `\u2717 ${g.text}` }))),
@@ -543,7 +546,7 @@
       review.hidden = false;
       review.replaceChildren(
         el('b', { text: `Puzzle ${i + 1}: ${set.answer}` }),
-        el('ol', {}, set.clues.map((c) => el('li', { text: c }))),
+        el('ol', {}, set.clues.map((c) => el('li', {}, rich(c)))),
         el('div', { class: 'small', text: set.explanation }),
         r.guesses.length ? el('div', { class: 'small muted', text: `Your guesses: ${r.guesses.map((g) => g.text).join(', ')}` }) : null,
       );
