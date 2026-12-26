@@ -177,6 +177,20 @@ dialog li { margin: 5px 0; }
 .compare { margin: 12px 0 2px; font-weight: 600; line-height: 1.4; }
 .compare.muted { font-weight: 500; }
 
+/* Older puzzles earned by streaks and friends (2026-12-26) */
+.older-card .arc-list { margin: 10px 0 12px; }
+.earn { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 10px; padding: 10px 14px; margin: 8px 0; background: var(--card); border-radius: 12px; line-height: 1.4; }
+.earn > .small, .earn > .share-note { grid-column: 1 / -1; }
+.earn .share-note:empty { display: none; }
+.dots { display: inline-flex; gap: 5px; }
+.dots i { width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid #b9bec5; background: var(--bg); }
+.dots i.on { background: var(--crimson); border-color: var(--crimson); }
+.dots.many { gap: 3px; }
+.dots.many i { width: 10px; height: 10px; }
+.inline-link { background: none; border: 0; padding: 0; font: inherit; font-weight: 600; color: var(--blue); text-decoration: underline; cursor: pointer; }
+.older-note { margin-top: 14px; }
+.older-note a { color: var(--blue); font-weight: 600; }
+
 /* Report a problem (2026-12-20) */
 .link.small { font-size: 13px; padding: 4px 8px; }
 .fb-label { display: block; font-size: 14px; font-weight: 600; margin: 10px 0 4px; }

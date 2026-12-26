@@ -102,15 +102,16 @@
   // Archive links and days not in keys.json yet still ask the web app.
   async function siteKey(date) {
     if (ARCHIVE || PREVIEW) return null;
+    const past = date === OLDER;       // older days have their own key file, read only when one is opened
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), 6000);
     try {
-      const r = await fetch(`keys.json?d=${date}`, { signal: ctl.signal, cache: 'no-cache' });
+      const r = await fetch(`${past ? 'past_keys' : 'keys'}.json?d=${date}`, { signal: ctl.signal, cache: 'no-cache' });
       if (!r.ok) return null;
       const j = await r.json();
       if (j.dist) store.set('connect_dist', j.dist);
       const cache = store.get('connect_keys', {}) || {};
-      Object.assign(cache, j.keys || {});
+      Object.assign(cache, past ? {} : j.keys || {});
       store.set('connect_keys', Object.fromEntries(Object.keys(cache).sort().slice(-90).map((d) => [d, cache[d]])));
       return j.keys && j.keys[date] ? b64bytes(j.keys[date]) : null;
     } catch (e) {
@@ -194,10 +195,19 @@
   // ---------- the day's puzzles ----------
   const DAYS = window.CONNECT_DAYS || [];
   const today = localDate();
+  // Older puzzles (2026-12-26). Every five days in a row opens one older day, and so does each
+  // friend who finishes a day from this player's link: the oldest not finished yet, from Day 1.
+  // Ten friends open them all. Streaks are worked out from this browser's own history, and a day
+  // once opened stays open.
+  const OLDER_EVERY = 5;
+  const FRIENDS_ALL = 10;
+  const openedDays = () => { const o = store.get('connect_older', null); return o && Array.isArray(o.days) ? o.days : []; };
+  const OLDER = !PREVIEW && !ARCHIVE && openedDays().includes(params.get('older')) ? params.get('older') : '';
   let target = today;
   if (PREVIEW && params.get('d')) target = params.get('d');
   else if (PREVIEW && params.get('day')) target = addDays(DAY1, (Math.round(+params.get('day')) || 1) - 1);
   else if (ARCHIVE && /^\d{4}-\d{2}-\d{2}$/.test(params.get('d') || '')) target = params.get('d');
+  else if (OLDER) target = OLDER;
   const dayIdx = DAYS.findIndex((d) => d.date === target);
   const DAY = dayIdx >= 0 ? DAYS[dayIdx] : null;
   const DAY_N = DAY ? dayNum(DAY.date) : 0;
@@ -205,9 +215,9 @@
   let SETS = [];                       // filled once the day's key arrives
   let MAX = 0;
   const REV = DAY ? DAY.rev || 1 : 1;  // bumped when a day's puzzles are replaced after it went live
-  // A past day opened from the archive: its own saved progress, which never counts in the stats,
+  // A past day opened from the archive or as an older puzzle: its own saved progress, which never counts in the stats,
   // unless the player finished that day when it was live (then show that result).
-  const PAST = !!(ARCHIVE && !PREVIEW && DAY && DAY.date !== today);
+  const PAST = !!((ARCHIVE || OLDER) && !PREVIEW && DAY && DAY.date !== today);
   const liveSaved = DAY ? store.get(`connect_day_${DAY.date}`, null) : null;
   const STATE_KEY = !DAY ? null
     : PAST && !(liveSaved && liveSaved.done && (liveSaved.rev || 1) === REV) ? `connect_day_archive_${DAY.date}`
@@ -225,6 +235,10 @@
   const visitN = (store.get('connect_visits', 0) || 0) + 1;
   store.set('connect_visits', visitN);
   if (!store.get('connect_first_day', null)) store.set('connect_first_day', today);
+  // The code of the friend whose link brought this player here, kept only if they are new.
+  const BY = /^[a-z0-9]{8}$/.test(params.get('by') || '') ? params.get('by') : '';
+  if (BY && !PREVIEW && BY !== store.get('connect_code', null) && !store.get('connect_by', null)
+    && !DAYS.some((d) => (store.get(`connect_day_${d.date}`, null) || {}).done)) store.set('connect_by', BY);
   const session = randomId(8);
   const t0 = performance.now();
   let tClue = performance.now();       // when the current clue appeared
@@ -251,7 +265,7 @@
       set_no: set ? state.setIdx + 1 : '', set_id: set ? set.id : '',
       clue: set ? state.clue : '', ms_session: Math.round(performance.now() - t0),
       from: FROM, ref: refHost, tz, lang: navigator.language || '', device, os, browser,
-      screen: `${screen.width}x${screen.height}`, ...(ARCHIVE ? { archive: ARCHIVE } : {}), ...data,
+      screen: `${screen.width}x${screen.height}`, ...(ARCHIVE || OLDER ? { archive: ARCHIVE || 'older' } : {}), ...data,
     };
     window.__connectEvents.push(payload);
     if (!CONFIG.LOG_URL) return;
@@ -316,7 +330,96 @@
         tSet = performance.now(); tClue = performance.now();
         renderSet();
       },
-    }), PAST ? el('p', { class: 'center' }, el('a', { class: 'link', href: archiveUrl(), text: 'Back to the archive' })) : null);
+    }), PAST ? el('p', { class: 'center' }, backLink('link')) : olderNote());
+  }
+  const backLink = (cls) => (OLDER ? el('a', { class: cls, href: location.pathname, text: "Back to today's puzzles" })
+    : el('a', { class: cls, href: archiveUrl(), text: 'Back to the archive' }));
+
+  // ---------- older puzzles: earned by streaks and friends ----------
+  const olderUrl = (date) => `${location.pathname}?older=${date}`;
+  const isFinished = (d) => [`connect_day_${d.date}`, `connect_day_archive_${d.date}`].some((k) => {
+    const s = store.get(k, null);
+    return s && s.done && (s.rev || 1) === (d.rev || 1);
+  });
+  const friendCount = () => (store.get('connect_friends', null) || {}).n || 0;
+  function streakCredits() {          // one for every five days in a row, over the whole history
+    let n = 0, run = 0;
+    for (const date of DAYS.map((d) => d.date).filter((d) => d <= today).sort()) {
+      run = (store.get(`connect_day_${date}`, null) || {}).done ? run + 1 : 0;
+      if (run && run % OLDER_EVERY === 0) n += 1;
+    }
+    return n;
+  }
+  const olderLeft = () => DAYS.filter((d) => d.date >= DAY1 && d.date < today && !openedDays().includes(d.date) && !isFinished(d)).map((d) => d.date).sort();
+  const olderWaiting = () => DAYS.filter((d) => openedDays().includes(d.date) && !isFinished(d)).map((d) => d.date).sort();
+  function unlockOlder() {
+    if (PREVIEW || ARCHIVE) return;
+    const opened = openedDays();
+    const byStreak = streakCredits(), friends = friendCount();
+    const left = olderLeft();
+    const fresh = friends >= FRIENDS_ALL ? left : left.slice(0, Math.max(0, byStreak + friends - opened.length));
+    if (!fresh.length) return;
+    store.set('connect_older', { days: opened.concat(fresh) });
+    log('older_unlocked', { unlocked: fresh.join(' '), by_streak: byStreak, friends });
+  }
+  // How many friends have finished a day from this player's link: asked only of players who have
+  // shared, at most every half hour. Any trouble just leaves the last known number.
+  async function refreshFriends() {
+    const code = store.get('connect_code', null);
+    const f = store.get('connect_friends', null) || { n: 0, at: 0 };
+    if (!code || !CONFIG.LOG_URL || PREVIEW || Date.now() - f.at < 30 * 60000) return false;
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 12000);
+    try {
+      const j = await (await fetch(`${CONFIG.LOG_URL}?friends=${code}`, { signal: ctl.signal })).json();
+      if (!Number.isFinite(j.friends)) return false;
+      store.set('connect_friends', { n: Math.max(f.n, j.friends), at: Date.now() });
+      return j.friends > f.n;
+    } catch (e) {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  function olderNote() {              // start screen: one line, only when a day is waiting
+    const w = PREVIEW || ARCHIVE ? [] : olderWaiting();
+    return w.length ? el('p', { class: 'center older-note' }, [`Day ${dayNum(w[0])} is open for you. `, el('a', { href: olderUrl(w[0]), text: 'Play it' })]) : null;
+  }
+  const dots = (n, of) => el('span', { class: `dots${of > 5 ? ' many' : ''}`, 'aria-hidden': 'true' }, Array.from({ length: of }, (_, i) => el('i', { class: i < n ? 'on' : '' })));
+  function fillOlder(host, all = false) {
+    const waiting = olderWaiting(), left = olderLeft();
+    host.hidden = !waiting.length && !left.length;   // nothing older left to play
+    if (host.hidden) return;
+    const days = computeStats().streak % OLDER_EVERY, friends = friendCount();
+    const toGo = OLDER_EVERY - days;
+    const note = el('div', { class: 'share-note small' });
+    host.replaceChildren(...[
+      el('h2', { class: 'stats-title', text: 'Older puzzles' }),
+      waiting.length ? el('div', { class: 'arc-list' }, (all ? waiting : waiting.slice(0, 3)).map((date) => el('a', { class: 'arc-row', href: olderUrl(date) }, [
+        el('span', { class: 'arc-day', text: `Day ${dayNum(date)}` }),
+        el('span', { class: 'arc-date', text: prettyDate(date, { weekday: 'short', day: 'numeric', month: 'short' }) }),
+        el('span', { class: 'arc-status', text: (store.get(`connect_day_archive_${date}`, null) || {}).started ? 'Carry on' : 'Play' }),
+      ]))) : null,
+      waiting.length > 3 && !all ? el('p', { class: 'center' }, el('button', { class: 'link small', text: `Show all ${waiting.length}`, onclick: () => fillOlder(host, true) })) : null,
+      left.length ? el('p', { class: 'muted small center', text: `Two ways to open ${waiting.length ? 'another' : 'one'}:` }) : null,
+      left.length ? el('div', { class: 'earn' }, [
+        el('b', { text: 'Play five days in a row' }), dots(days, OLDER_EVERY),
+        el('span', { class: 'muted small', text: `Opens one older day. ${toGo} more day${toGo === 1 ? '' : 's'} to go.` }),
+      ]) : null,
+      left.length ? el('div', { class: 'earn' }, [
+        el('b', { text: 'Get friends to play' }), dots(friends, FRIENDS_ALL),
+        el('span', { class: 'muted small' }, [`Each friend opens one older day, and ten open them all. ${friends ? `${friends} so far. ` : ''}A friend counts once they finish a day from your link. `,
+          el('button', { class: 'inline-link', text: 'Share your link', onclick: () => share(note) })]),
+        note,
+      ]) : null,
+    ].filter(Boolean));
+  }
+  function olderCard() {
+    if (PREVIEW || ARCHIVE) return null;
+    const host = el('div', { class: 'stats-card older-card', id: 'older-card' });
+    fillOlder(host);
+    refreshFriends().then((more) => { if (more) { unlockOlder(); fillOlder(host); } });
+    return host;
   }
 
   // ---------- private archive: every past day, newest first ----------
@@ -502,7 +605,9 @@
     save();
     if (last) {
       const st = computeStats();
-      log('day_done', { score: state.score, ms_day: state.results.reduce((s, r) => s + r.ms, 0), streak: st.streak, days_played: st.played, band: compareBand(st) || '' });
+      log('day_done', { score: state.score, ms_day: state.results.reduce((s, r) => s + r.ms, 0), streak: st.streak, days_played: st.played, band: compareBand(st) || '',
+        ...(!PAST && !PREVIEW && st.played <= 5 && store.get('connect_by', null) ? { by: store.get('connect_by', null) } : {}) });
+      unlockOlder();
     }
     const verdict = result === 0 ? 'Not this time' : result === 4 ? `With the options · +${points}` : `Got it on clue ${result} · +${points}`;
     screen_(
@@ -523,19 +628,23 @@
 
   function shareText() {
     const tiles = state.results.map((r) => EMOJI[r.result]).join(' ');
-    const url = `${location.origin}${location.pathname}?from=share`;
+    // Each player's link carries their own random code, so friends who play from it can be counted.
+    let code = store.get('connect_code', null);
+    if (!code) { code = randomId(8); store.set('connect_code', code); }
+    const url = `${location.origin}${location.pathname}?from=share&by=${code}`;
     return `Connect · ${prettyDate(DAY.date, { day: 'numeric', month: 'short' })}\n${tiles}  ${state.score}/${MAX}\n${url}`;
   }
 
-  async function share() {
+  async function share(noteEl) {
     const text = shareText();
+    const note = noteEl instanceof Element ? noteEl : $('#share-note');   // the button passes its click event
     let method = 'none';
     try {
       if (navigator.share && device !== 'desktop') { await navigator.share({ text }); method = 'native'; }
-      else if (navigator.clipboard) { await navigator.clipboard.writeText(text); method = 'clipboard'; $('#share-note').textContent = 'Copied. Paste it anywhere.'; }
+      else if (navigator.clipboard) { await navigator.clipboard.writeText(text); method = 'clipboard'; note.textContent = 'Copied. Paste it anywhere.'; }
       else { window.prompt('Copy your result:', text); method = 'prompt'; }
     } catch (e) { method = 'cancelled'; }
-    log('share', { method });
+    log('share', { method, code: store.get('connect_code', null) || '' });
   }
 
   function renderResults(revisit = false) {
@@ -574,8 +683,10 @@
       review,
       el('p', { class: 'center' }, el('button', { class: 'link small', text: 'Spotted a mistake? Tell us', onclick: () => openFeedback('results') })),
       countdown,
-      PAST ? el('p', { class: 'center' }, el('a', { class: 'btn ghost', href: archiveUrl(), text: 'Back to the archive' })) : null,
-      PAST ? el('p', { class: 'muted small center', text: 'Archive plays are kept apart from your daily stats and streak.' })
+      PAST ? el('p', { class: 'center' }, backLink('btn ghost')) : null,
+      PAST ? el('p', { class: 'muted small center', text: `${OLDER ? 'Older puzzles' : 'Archive plays'} are kept apart from your daily stats and streak.` }) : null,
+      olderCard(),
+      PAST ? null
         : el('div', { class: 'stats-card' }, [el('h2', { class: 'stats-title', text: 'Your stats' }), ...statsView()]),
     ]));
     if (revisit) log('results_view');
@@ -713,10 +824,11 @@
   (async () => {
     let key;
     try { key = await dayKey(DAY.date); } catch (e) { renderKeyError(); return; }
-    if (!key) { renderLocked(); return; }
+    if (!key) { if (OLDER) renderKeyError(); else renderLocked(); return; }
     try { SETS = await decrypt(DAY.data, key); } catch (e) { renderKeyError(); return; }
     MAX = SETS.length * CONFIG.POINTS[0];
     log('open', { status: state.done ? 'done' : state.started ? 'in_progress' : 'new', visits: visitN });
+    unlockOlder();
     if (state.done) renderResults(true);
     else renderLanding();
   })();
