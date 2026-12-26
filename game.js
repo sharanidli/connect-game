@@ -195,8 +195,9 @@
   // ---------- the day's puzzles ----------
   const DAYS = window.CONNECT_DAYS || [];
   const today = localDate();
-  // Older puzzles (2026-12-26). Every five days in a row opens one older day, and so does each
-  // friend who finishes a day from this player's link: the oldest not finished yet, from Day 1.
+  // Older puzzles (2026-12-26). Sharing a result opens one older day right away, once a day. Every
+  // five days in a row opens one too, and so does each friend who finishes a day from this
+  // player's link: always the oldest not finished yet, from Day 1.
   // Ten friends open them all. Streaks are worked out from this browser's own history, and a day
   // once opened stays open.
   const OLDER_EVERY = 5;
@@ -335,7 +336,7 @@
   const backLink = (cls) => (OLDER ? el('a', { class: cls, href: location.pathname, text: "Back to today's puzzles" })
     : el('a', { class: cls, href: archiveUrl(), text: 'Back to the archive' }));
 
-  // ---------- older puzzles: earned by streaks and friends ----------
+  // ---------- older puzzles: earned by sharing, friends and streaks ----------
   const olderUrl = (date) => `${location.pathname}?older=${date}`;
   const isFinished = (d) => [`connect_day_${d.date}`, `connect_day_archive_${d.date}`].some((k) => {
     const s = store.get(k, null);
@@ -350,17 +351,27 @@
     }
     return n;
   }
+  const shareDays = () => { const s = store.get('connect_shares', null); return Array.isArray(s) ? s : []; };   // the days this player shared on
+  const canShareOpen = () => !shareDays().includes(localDate());
+  let redrawOlder = () => {};         // set by whichever older-puzzles card is on screen
   const olderLeft = () => DAYS.filter((d) => d.date >= DAY1 && d.date < today && !openedDays().includes(d.date) && !isFinished(d)).map((d) => d.date).sort();
   const olderWaiting = () => DAYS.filter((d) => openedDays().includes(d.date) && !isFinished(d)).map((d) => d.date).sort();
   function unlockOlder() {
     if (PREVIEW || ARCHIVE) return;
     const opened = openedDays();
-    const byStreak = streakCredits(), friends = friendCount();
+    const byStreak = streakCredits(), friends = friendCount(), byShare = shareDays().length;
     const left = olderLeft();
-    const fresh = friends >= FRIENDS_ALL ? left : left.slice(0, Math.max(0, byStreak + friends - opened.length));
+    const fresh = friends >= FRIENDS_ALL ? left : left.slice(0, Math.max(0, byShare + byStreak + friends - opened.length));
     if (!fresh.length) return;
     store.set('connect_older', { days: opened.concat(fresh) });
-    log('older_unlocked', { unlocked: fresh.join(' '), by_streak: byStreak, friends });
+    log('older_unlocked', { unlocked: fresh.join(' '), by_share: byShare, by_streak: byStreak, friends });
+  }
+  function openByShare() {            // the first share of the day opens one; returns that day, or ''
+    if (PREVIEW || ARCHIVE || !canShareOpen() || !olderLeft().length) return '';
+    const before = openedDays();
+    store.set('connect_shares', shareDays().concat(localDate()));
+    unlockOlder();
+    return openedDays().find((d) => !before.includes(d)) || '';
   }
   // How many friends have finished a day from this player's link: asked only of players who have
   // shared, at most every half hour. Any trouble just leaves the last known number.
@@ -393,12 +404,12 @@
     el('span', { class: 'arc-status', text: started(date) ? 'Carry on' : 'Play' }),
   ]);
   function friendsRow() {
-    const friends = friendCount(), note = el('div', { class: 'share-note small' });
+    const friends = friendCount();
     return [
       el('b', { text: 'Get friends to play' }), dots(friends, FRIENDS_ALL),
-      el('span', { class: 'muted small' }, [`Each friend opens one older day, and ten open them all. ${friends ? `${friends} so far. ` : ''}A friend counts once they finish a day from your link. `,
-        el('button', { class: 'inline-link', text: 'Share your link', onclick: () => share(note) })]),
-      note,
+      el('span', { class: 'muted small' }, [`Each friend opens one more older day, and ten open them all. ${friends ? `${friends} so far. ` : ''}A friend counts once they finish a day from your link. `,
+        el('button', { class: 'inline-link', text: 'Share your link', onclick: () => share('#friends-box .share-note') })]),
+      el('div', { class: 'share-note small' }),
     ];
   }
   function fillOlder(host, all = false) {
@@ -410,31 +421,36 @@
       el('h2', { class: 'stats-title', text: 'Older puzzles' }),
       waiting.length ? el('div', { class: 'arc-list' }, (all ? waiting : waiting.slice(0, 3)).map(olderRow)) : null,
       waiting.length > 3 && !all ? el('p', { class: 'center' }, el('button', { class: 'link small', text: `Show all ${waiting.length}`, onclick: () => fillOlder(host, true) })) : null,
-      left.length ? el('p', { class: 'muted small center', text: `Two ways to open ${waiting.length ? 'another' : 'one'}:` }) : null,
+      left.length ? el('div', { class: 'center share-open' }, canShareOpen()
+        ? el('button', { class: 'btn primary', text: `Share to open ${waiting.length ? 'another' : `Day ${dayNum(left[0])}`}`, onclick: () => share('#older-card .share-note') })
+        : el('p', { class: 'muted small', text: 'Share again tomorrow to open another.' })) : null,
+      el('div', { class: 'share-note small center' }),
+      left.length ? el('p', { class: 'muted small center', text: 'Two more ways to open one:' }) : null,
+      left.length ? el('div', { class: 'earn', id: 'friends-box' }, friendsRow()) : null,
       left.length ? el('div', { class: 'earn' }, [
         el('b', { text: 'Play five days in a row' }), dots(days, OLDER_EVERY),
         el('span', { class: 'muted small', text: `Opens one older day. ${toGo} more day${toGo === 1 ? '' : 's'} to go.` }),
       ]) : null,
-      left.length ? el('div', { class: 'earn' }, friendsRow()) : null,
     ].filter(Boolean));
   }
   // Results page: stats and older puzzles side by side, so both show without scrolling. The rest
   // of the stats and the friends box follow below.
   function fillHalf(card, list, box) {
     const waiting = olderWaiting(), left = olderLeft();
-    const days = computeStats().streak % OLDER_EVERY, toGo = OLDER_EVERY - days;
-    const next = waiting.length ? 'another' : left.length ? `Day ${dayNum(left[0])}` : '';
-    const note = el('div', { class: 'share-note small' });
+    const days = computeStats().streak % OLDER_EVERY;
+    const shareBtn = left.length && canShareOpen()
+      ? el('button', { class: `day-chip${waiting.length ? ' line' : ''}`, text: `Share to open ${waiting.length ? 'another' : `Day ${dayNum(left[0])}`}`, onclick: () => share('#older-card .share-note') }) : null;
     card.replaceChildren(...[
       el('h2', { text: 'Older puzzles' }),
       waiting.length ? el('div', { class: 'chip-row' }, [
         el('a', { class: 'day-chip', href: olderUrl(waiting[0]), text: `${started(waiting[0]) ? 'Continue' : 'Play'} Day ${dayNum(waiting[0])}` }),
         waiting.length > 1 ? el('button', { class: 'inline-link see-all', text: `See all ${waiting.length}`, onclick: () => { list.hidden = !list.hidden; } }) : null,
       ]) : null,
+      shareBtn,
+      el('div', { class: 'share-note small' }),
+      left.length && !shareBtn ? el('div', { class: 'muted small', text: 'Share again tomorrow to open another.' }) : null,
+      left.length ? el('div', { class: 'muted small or-streak', text: `Or play ${OLDER_EVERY} days in a row` }) : null,
       left.length ? dots(days, OLDER_EVERY) : null,
-      left.length ? el('div', { class: 'muted small', text: toGo === 1 ? `1 more day opens ${next}.` : `${toGo} more days in a row open ${next}.` }) : null,
-      left.length ? el('div', { class: 'muted small' }, ['Or ', el('button', { class: 'inline-link', text: 'share your link', onclick: () => share(note) }), '.']) : null,
-      note,
     ].filter(Boolean));
     list.replaceChildren(...waiting.map(olderRow));
     box.hidden = !left.length;
@@ -450,8 +466,9 @@
     const card = el('div', { class: 'duo-card', id: 'older-card' });
     const list = el('div', { class: 'arc-list', id: 'older-list', hidden: true });
     const box = el('div', { class: 'earn', id: 'friends-box' });
-    fillHalf(card, list, box);
-    refreshFriends().then((more) => { if (more) { unlockOlder(); fillHalf(card, list, box); } });
+    redrawOlder = () => fillHalf(card, list, box);
+    redrawOlder();
+    refreshFriends().then((more) => { if (more) { unlockOlder(); redrawOlder(); } });
     return [
       el('div', { class: 'duo' }, [
         el('div', { class: 'duo-card', id: 'stats-half' }, [
@@ -466,8 +483,9 @@
   function olderCard() {              // the full card, after an older day
     if (PREVIEW || ARCHIVE) return null;
     const host = el('div', { class: 'stats-card older-card', id: 'older-card' });
-    fillOlder(host);
-    refreshFriends().then((more) => { if (more) { unlockOlder(); fillOlder(host); } });
+    redrawOlder = () => fillOlder(host);
+    redrawOlder();
+    refreshFriends().then((more) => { if (more) { unlockOlder(); redrawOlder(); } });
     return host;
   }
 
@@ -684,16 +702,24 @@
     return `Connect · ${prettyDate(DAY.date, { day: 'numeric', month: 'short' })}\n${tiles}  ${state.score}/${MAX}\n${url}`;
   }
 
-  async function share(noteEl) {
+  // where: the note beside the button that was tapped. Closing the share menu without choosing
+  // anything does not count as sharing; copying the message does.
+  async function share(where) {
     const text = shareText();
-    const note = noteEl instanceof Element ? noteEl : $('#share-note');   // the button passes its click event
     let method = 'none';
-    try {
-      if (navigator.share && device !== 'desktop') { await navigator.share({ text }); method = 'native'; }
-      else if (navigator.clipboard) { await navigator.clipboard.writeText(text); method = 'clipboard'; note.textContent = 'Copied. Paste it anywhere.'; }
-      else { window.prompt('Copy your result:', text); method = 'prompt'; }
-    } catch (e) { method = 'cancelled'; }
+    if (navigator.share && device !== 'desktop') {
+      try { await navigator.share({ text }); method = 'native'; } catch (e) { if (e && e.name === 'AbortError') method = 'cancelled'; }
+    }
+    if (method === 'none' && navigator.clipboard) {
+      try { await navigator.clipboard.writeText(text); method = 'clipboard'; } catch (e) { /* not allowed here */ }
+    }
+    if (method === 'none') method = window.prompt('Copy your result:', text) === null ? 'cancelled' : 'prompt';
     log('share', { method, code: store.get('connect_code', null) || '' });
+    if (method === 'cancelled') return;
+    const day = openByShare();
+    if (day) redrawOlder();
+    const note = $(where);
+    if (note) note.textContent = [method === 'clipboard' ? 'Copied. Paste it anywhere.' : '', day && where !== '#older-card .share-note' ? `Day ${dayNum(day)} is open for you.` : ''].filter(Boolean).join(' ');
   }
 
   function renderResults(revisit = false) {
@@ -727,7 +753,7 @@
         el('div', { class: 'n', text: `Puzzle ${i + 1}` }), el('div', { class: 'how', text: HOW[r.result] }),
       ]))),
       el('p', { class: 'muted small', text: 'Tap a puzzle to see its clues again.' }),
-      el('button', { class: 'btn primary', text: 'Share your result', onclick: share }),
+      el('button', { class: 'btn primary', text: 'Share your result', onclick: () => share('#share-note') }),
       el('div', { class: 'share-note', id: 'share-note' }),
       review,
       el('p', { class: 'center' }, el('button', { class: 'link small', text: 'Spotted a mistake? Tell us', onclick: () => openFeedback('results') })),
