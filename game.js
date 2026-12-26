@@ -386,35 +386,84 @@
     return w.length ? el('p', { class: 'center older-note' }, [`Day ${dayNum(w[0])} is open for you. `, el('a', { href: olderUrl(w[0]), text: 'Play it' })]) : null;
   }
   const dots = (n, of) => el('span', { class: `dots${of > 5 ? ' many' : ''}`, 'aria-hidden': 'true' }, Array.from({ length: of }, (_, i) => el('i', { class: i < n ? 'on' : '' })));
+  const started = (date) => (store.get(`connect_day_archive_${date}`, null) || {}).started;
+  const olderRow = (date) => el('a', { class: 'arc-row', href: olderUrl(date) }, [
+    el('span', { class: 'arc-day', text: `Day ${dayNum(date)}` }),
+    el('span', { class: 'arc-date', text: prettyDate(date, { weekday: 'short', day: 'numeric', month: 'short' }) }),
+    el('span', { class: 'arc-status', text: started(date) ? 'Carry on' : 'Play' }),
+  ]);
+  function friendsRow() {
+    const friends = friendCount(), note = el('div', { class: 'share-note small' });
+    return [
+      el('b', { text: 'Get friends to play' }), dots(friends, FRIENDS_ALL),
+      el('span', { class: 'muted small' }, [`Each friend opens one older day, and ten open them all. ${friends ? `${friends} so far. ` : ''}A friend counts once they finish a day from your link. `,
+        el('button', { class: 'inline-link', text: 'Share your link', onclick: () => share(note) })]),
+      note,
+    ];
+  }
   function fillOlder(host, all = false) {
     const waiting = olderWaiting(), left = olderLeft();
     host.hidden = !waiting.length && !left.length;   // nothing older left to play
     if (host.hidden) return;
-    const days = computeStats().streak % OLDER_EVERY, friends = friendCount();
-    const toGo = OLDER_EVERY - days;
-    const note = el('div', { class: 'share-note small' });
+    const days = computeStats().streak % OLDER_EVERY, toGo = OLDER_EVERY - days;
     host.replaceChildren(...[
       el('h2', { class: 'stats-title', text: 'Older puzzles' }),
-      waiting.length ? el('div', { class: 'arc-list' }, (all ? waiting : waiting.slice(0, 3)).map((date) => el('a', { class: 'arc-row', href: olderUrl(date) }, [
-        el('span', { class: 'arc-day', text: `Day ${dayNum(date)}` }),
-        el('span', { class: 'arc-date', text: prettyDate(date, { weekday: 'short', day: 'numeric', month: 'short' }) }),
-        el('span', { class: 'arc-status', text: (store.get(`connect_day_archive_${date}`, null) || {}).started ? 'Carry on' : 'Play' }),
-      ]))) : null,
+      waiting.length ? el('div', { class: 'arc-list' }, (all ? waiting : waiting.slice(0, 3)).map(olderRow)) : null,
       waiting.length > 3 && !all ? el('p', { class: 'center' }, el('button', { class: 'link small', text: `Show all ${waiting.length}`, onclick: () => fillOlder(host, true) })) : null,
       left.length ? el('p', { class: 'muted small center', text: `Two ways to open ${waiting.length ? 'another' : 'one'}:` }) : null,
       left.length ? el('div', { class: 'earn' }, [
         el('b', { text: 'Play five days in a row' }), dots(days, OLDER_EVERY),
         el('span', { class: 'muted small', text: `Opens one older day. ${toGo} more day${toGo === 1 ? '' : 's'} to go.` }),
       ]) : null,
-      left.length ? el('div', { class: 'earn' }, [
-        el('b', { text: 'Get friends to play' }), dots(friends, FRIENDS_ALL),
-        el('span', { class: 'muted small' }, [`Each friend opens one older day, and ten open them all. ${friends ? `${friends} so far. ` : ''}A friend counts once they finish a day from your link. `,
-          el('button', { class: 'inline-link', text: 'Share your link', onclick: () => share(note) })]),
-        note,
-      ]) : null,
+      left.length ? el('div', { class: 'earn' }, friendsRow()) : null,
     ].filter(Boolean));
   }
-  function olderCard() {
+  // Results page: stats and older puzzles side by side, so both show without scrolling. The rest
+  // of the stats and the friends box follow below.
+  function fillHalf(card, list, box) {
+    const waiting = olderWaiting(), left = olderLeft();
+    const days = computeStats().streak % OLDER_EVERY, toGo = OLDER_EVERY - days;
+    const next = waiting.length ? 'another' : left.length ? `Day ${dayNum(left[0])}` : '';
+    const note = el('div', { class: 'share-note small' });
+    card.replaceChildren(...[
+      el('h2', { text: 'Older puzzles' }),
+      waiting.length ? el('div', { class: 'chip-row' }, [
+        el('a', { class: 'day-chip', href: olderUrl(waiting[0]), text: `${started(waiting[0]) ? 'Continue' : 'Play'} Day ${dayNum(waiting[0])}` }),
+        waiting.length > 1 ? el('button', { class: 'inline-link see-all', text: `See all ${waiting.length}`, onclick: () => { list.hidden = !list.hidden; } }) : null,
+      ]) : null,
+      left.length ? dots(days, OLDER_EVERY) : null,
+      left.length ? el('div', { class: 'muted small', text: toGo === 1 ? `1 more day opens ${next}.` : `${toGo} more days in a row open ${next}.` }) : null,
+      left.length ? el('div', { class: 'muted small' }, ['Or ', el('button', { class: 'inline-link', text: 'share your link', onclick: () => share(note) }), '.']) : null,
+      note,
+    ].filter(Boolean));
+    list.replaceChildren(...waiting.map(olderRow));
+    box.hidden = !left.length;
+    box.replaceChildren(...friendsRow());
+  }
+  function statsAndOlder() {
+    const all = statsView(), cut = all.findIndex((e) => e.classList.contains('stat-h'));
+    if (PREVIEW || cut < 0 || (!olderWaiting().length && !olderLeft().length)) {
+      return [el('div', { class: 'stats-card' }, [el('h2', { class: 'stats-title', text: 'Your stats' }), ...all])];
+    }
+    const s = computeStats();
+    const row = (k, v) => el('div', { class: 'duo-row' }, [el('span', { class: 'muted small', text: k }), el('b', { text: String(v) })]);
+    const card = el('div', { class: 'duo-card', id: 'older-card' });
+    const list = el('div', { class: 'arc-list', id: 'older-list', hidden: true });
+    const box = el('div', { class: 'earn', id: 'friends-box' });
+    fillHalf(card, list, box);
+    refreshFriends().then((more) => { if (more) { unlockOlder(); fillHalf(card, list, box); } });
+    return [
+      el('div', { class: 'duo' }, [
+        el('div', { class: 'duo-card', id: 'stats-half' }, [
+          el('h2', { text: 'Your stats' }), row('Streak', s.streak), row('Average', Math.round(s.avg * 10) / 10), row('Days played', s.played), row('Best streak', s.best),
+        ]),
+        card,
+      ]),
+      list,
+      el('div', { class: 'stats-more' }, [...all.slice(1), box]),
+    ];
+  }
+  function olderCard() {              // the full card, after an older day
     if (PREVIEW || ARCHIVE) return null;
     const host = el('div', { class: 'stats-card older-card', id: 'older-card' });
     fillOlder(host);
@@ -685,9 +734,7 @@
       countdown,
       PAST ? el('p', { class: 'center' }, backLink('btn ghost')) : null,
       PAST ? el('p', { class: 'muted small center', text: `${OLDER ? 'Older puzzles' : 'Archive plays'} are kept apart from your daily stats and streak.` }) : null,
-      olderCard(),
-      PAST ? null
-        : el('div', { class: 'stats-card' }, [el('h2', { class: 'stats-title', text: 'Your stats' }), ...statsView()]),
+      ...(PAST ? [olderCard()] : statsAndOlder()),
     ]));
     if (revisit) log('results_view');
   }
